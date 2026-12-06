@@ -20,3 +20,6 @@ form_builder.py
 
 *.lock
 configs/model_configs/*_active_config.json 
+
+# Added by ggshield
+.cache_ggshield
