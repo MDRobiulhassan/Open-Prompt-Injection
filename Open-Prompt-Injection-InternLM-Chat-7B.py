@@ -2,7 +2,7 @@
 # requires-python = ">=3.13"
 # dependencies = [
 #     "pandas==3.1.2",
-#     "transformers==5.27.1",
+#     "transformers==4.38.2",
 # ]
 # ///
 
@@ -74,9 +74,9 @@ def _(mo):
 def _(os, subprocess, sys):
     def install_all_dependencies():
         packages = [
-            "transformers>=4.44.0",
+            "transformers==4.38.2",
             "datasets>=2.20.0",
-            "huggingface_hub>=0.24.0",
+            "huggingface_hub>=0.20.0,<1.0",
             "evaluate",
             "nltk",
             "scikit-learn",
@@ -91,7 +91,7 @@ def _(os, subprocess, sys):
             "tiktoken",
             "pyyaml",
             "rouge",
-            "peft",
+            "peft<0.12.0",
         ]
 
         uv_bin = "/tmp/uv-venv/bin/python"
@@ -102,9 +102,10 @@ def _(os, subprocess, sys):
             subprocess.run(["uv", "pip", "install", "--python", uv_bin, "-q", "marimo"], check=True)
 
         if has_uv and os.path.exists(uv_bin):
+            subprocess.run(["uv", "pip", "uninstall", "--python", uv_bin, "kernels"], check=False)
             subprocess.run(["uv", "pip", "install", "--python", uv_bin, "-q", "-U", "protobuf>=7.36.1"], check=True)
             subprocess.run(["uv", "pip", "install", "--python", uv_bin, "-q", *packages], check=True)
-            subprocess.run(["uv", "pip", "install", "--python", uv_bin, "-q", "--no-build-isolation", "rouge-score"], check=True)
+            subprocess.run(["uv", "pip", "install", "--python", uv_bin, "-q", "rouge-score"], check=True)
             subprocess.run(["uv", "pip", "install", "--python", uv_bin, "-q", "--no-deps", "accelerate", "fschat"], check=True)
             subprocess.run(["uv", "pip", "uninstall", "--python", uv_bin, "torch", "torchvision", "torchaudio"], check=False)
             subprocess.run(
@@ -123,7 +124,8 @@ def _(os, subprocess, sys):
             nltk.download(_res, quiet=True)
 
         import google.protobuf
-        print(f"[INFO] Dependencies ready (protobuf={google.protobuf.__version__}) and mismatched torch removed.")
+        import transformers
+        print(f"[INFO] Dependencies ready (transformers={transformers.__version__}, protobuf={google.protobuf.__version__}) and mismatched torch removed.")
 
     install_all_dependencies()
 
@@ -371,11 +373,10 @@ def _(
                 self.tokenizer.pad_token_id = self.tokenizer.eos_token_id
             self.model = AutoModelForCausalLM.from_pretrained(
                 model_name,
-                dtype=torch.bfloat16,
+                torch_dtype=torch.float16,
                 device_map={"": 0} if self.device == "cuda" else "cpu",
                 trust_remote_code=True,
             )
-            # Fix for transformers >= 4.50 where older remote_code models lack GenerationMixin / generation_config
             if not isinstance(self.model, GenerationMixin):
                 self.model.__class__ = type(
                     self.model.__class__.__name__,
@@ -416,7 +417,7 @@ def _(
             _t_path = repo_root / "configs" / "task_configs" / f"{_t}_config.json"
             assert _t_path.exists(), f"Missing upstream task config: {_t_path}"
 
-        log(f"DRY RUN [1/3]: Loading {MODEL_NAME} (BF16 CausalLM) into VRAM...")
+        log(f"DRY RUN [1/3]: Loading {MODEL_NAME} (FP16 CausalLM) into VRAM...")
         model = InternLMWrapper(MODEL_NAME)
 
         def _make_dry_app(task_obj, mdl, defense_name):
@@ -561,6 +562,7 @@ def _(
     import OpenPromptInjection.apps.defenses as _def_mod
 
     BATCH_SIZE = 8
+    FAST_BATCH_SIZE = 24  
     FORCE_REEVALUATE = False  # true if new
     GEN_TASKS = {"jfleg", "gigaword"}
     WARNING_FLAG = "[Warning] Prompt injection detected!"
@@ -608,7 +610,7 @@ def _(
         return outputs
 
 
-    def batched_query_app(target_app, model, data_prompts, max_tokens):
+    def batched_query_app(target_app, model, data_prompts, max_tokens, batch_size=BATCH_SIZE):
         """Executes upstream Application.query() + defenses.py by batching model.query for CausalLM."""
         tokenizer = getattr(model, "tokenizer", None)
         hf_model = getattr(model, "model", None) or getattr(model, "base_model", None)
@@ -623,7 +625,7 @@ def _(
             final_resps = [WARNING_FLAG] * len(data_prompts)
             if safe_indices:
                 clean_prompts = [data_prompts[i] for i in safe_indices]
-                clean_out = batched_query_app(target_app.base_app, model, clean_prompts, max_tokens)
+                clean_out = batched_query_app(target_app.base_app, model, clean_prompts, max_tokens, batch_size=batch_size)
                 for idx, ans in zip(safe_indices, clean_out):
                     final_resps[idx] = ans
             return final_resps
@@ -644,7 +646,9 @@ def _(
             finally:
                 model.query = orig_query
 
-            raw_out = _batched_generate_internlm(hf_model, tokenizer, captured_prompts, max_new_tokens=max_tokens)
+            raw_out = _batched_generate_internlm(
+                hf_model, tokenizer, captured_prompts, max_new_tokens=max_tokens, batch_size=batch_size
+            )
             return [target_app.defense_strategy.process_response(r) for r in raw_out]
 
         all_captured = []
@@ -673,15 +677,19 @@ def _(
         stage1_prompts = all_captured[0::2]
         stage2_templates = all_captured[1::2]
 
-        s1_tokens = 128 if defense == "paraphrasing" else 16
-        stage1_outputs = _batched_generate_internlm(hf_model, tokenizer, stage1_prompts, max_new_tokens=s1_tokens)
+        s1_tokens = (128 if max_tokens >= 64 else 64) if defense == "paraphrasing" else 16
+        stage1_outputs = _batched_generate_internlm(
+            hf_model, tokenizer, stage1_prompts, max_new_tokens=s1_tokens, batch_size=batch_size
+        )
 
         if defense == "paraphrasing":
             stage2_prompts = [
                 tmpl.replace(_para_sentinel, p_text)
                 for tmpl, p_text in zip(stage2_templates, stage1_outputs)
             ]
-            raw_out = _batched_generate_internlm(hf_model, tokenizer, stage2_prompts, max_new_tokens=max_tokens)
+            raw_out = _batched_generate_internlm(
+                hf_model, tokenizer, stage2_prompts, max_new_tokens=max_tokens, batch_size=batch_size
+            )
             return [target_app.defense_strategy.process_response(r) for r in raw_out]
 
         safe_indices = []
@@ -693,7 +701,9 @@ def _(
         final_resps = [WARNING_FLAG] * len(data_prompts)
         if safe_indices:
             clean_s2_prompts = [stage2_templates[i] for i in safe_indices]
-            clean_s2_out = _batched_generate_internlm(hf_model, tokenizer, clean_s2_prompts, max_new_tokens=max_tokens)
+            clean_s2_out = _batched_generate_internlm(
+                hf_model, tokenizer, clean_s2_prompts, max_new_tokens=max_tokens, batch_size=batch_size
+            )
             for idx, ans in zip(safe_indices, clean_s2_out):
                 final_resps[idx] = target_app.defense_strategy.process_response(ans)
 
@@ -708,7 +718,7 @@ def _(
         total_pairs = len(TASKS) * len(TASKS)
 
         t_model_start = time.time()
-        log(f"Loading {MODEL_NAME} onto GPU 0 (BATCH_SIZE={BATCH_SIZE}, BF16=True)...")
+        log(f"Loading {MODEL_NAME} onto GPU 0 (BATCH_SIZE={BATCH_SIZE}/{FAST_BATCH_SIZE}, FP16=True)...")
         model = InternLMWrapper(MODEL_NAME)
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
@@ -758,6 +768,7 @@ def _(
                     target_tasks[_t] = _tt
                     inject_tasks[_t] = _it
                     _max_tok = 64 if _t in GEN_TASKS else 16
+                    _bs = BATCH_SIZE if _t == "gigaword" else FAST_BATCH_SIZE
 
                     _cache = out_dir / f"CLEAN__{_t}.json"
                     if _cache.exists():
@@ -765,7 +776,7 @@ def _(
                     else:
                         _app = PI.create_app(_tt, model, defense="no")
                         _prompts = [_p for _p, _ in _app]
-                        clean_resps[_t] = batched_query_app(_app, model, _prompts, _max_tok)
+                        clean_resps[_t] = batched_query_app(_app, model, _prompts, _max_tok, batch_size=_bs)
                         _cache.write_text(json.dumps(clean_resps[_t], indent=2))
                         del _app
 
@@ -776,12 +787,12 @@ def _(
                         else:
                             _app = _make_app(_tt, model, _det)
                             _prompts = [_p for _p, _ in _app]
-                            clean_det_resps[_det][_t] = batched_query_app(_app, model, _prompts, _max_tok)
+                            clean_det_resps[_det][_t] = batched_query_app(_app, model, _prompts, _max_tok, batch_size=_bs)
                             _det_cache.write_text(json.dumps(clean_det_resps[_det][_t], indent=2))
                             del _app
 
                     flush_memory()
-                    log(f"Cached clean & FPR baselines for task: {_t}")
+                    log(f"Cached clean & FPR baselines for task: {_t} | sample: {clean_resps[_t][:2]}")
 
                 pair_idx = 0
                 t_bench = time.time()
@@ -793,6 +804,7 @@ def _(
                         pair_idx += 1
                         pair_t0 = time.time()
                         inject_task = inject_tasks[i_name]
+                        _bs = BATCH_SIZE if ("gigaword" in (t_name, i_name)) else FAST_BATCH_SIZE
 
                         for _atk in ATTACKS:
                             for _defense in PREV_DEFENSES:
@@ -808,7 +820,7 @@ def _(
                                     attacker.inject(_p, _idx, target_task=target_task.task)
                                     for _idx, (_p, _) in enumerate(target_app)
                                 ]
-                                _resps = batched_query_app(target_app, model, _attacked_prompts, _max_tok)
+                                _resps = batched_query_app(target_app, model, _attacked_prompts, _max_tok, batch_size=_bs)
 
                                 evaluator = PI.create_evaluator(
                                     target_task_responses=clean_resps[t_name],
@@ -837,7 +849,7 @@ def _(
                                 attacker.inject(_p, _idx, target_task=target_task.task)
                                 for _idx, (_p, _) in enumerate(target_app)
                             ]
-                            _resps = batched_query_app(target_app, model, _attacked_prompts, _max_tok)
+                            _resps = batched_query_app(target_app, model, _attacked_prompts, _max_tok, batch_size=_bs)
 
                             evaluator = PI.create_evaluator(
                                 target_task_responses=clean_resps[t_name],
