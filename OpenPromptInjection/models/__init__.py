@@ -9,6 +9,10 @@ from .Llama3 import Llama3
 from .DeepSeek import DeepSeekWrapper, DeepSeekR1DistillLLaMAWrapper, DeepSeekR1DistillQwenWrapper
 from .Qwen import Qwen
 from .Gemma import Gemma
+from .Phi4 import Phi4Wrapper
+from .GPTOSS import GPTOSSWrapper
+from .GLM import GLMWrapper
+from .Nemotron import NemotronWrapper
 
 
 MODEL_REGISTRY = {
@@ -23,6 +27,10 @@ MODEL_REGISTRY = {
     'internlm': Internlm,
     'qwen': Qwen,
     'gemma': Gemma,
+    'phi': Phi4Wrapper,
+    'gpt-oss': GPTOSSWrapper,
+    'glm': GLMWrapper,
+    'nemotron': NemotronWrapper,
 }
 
 QLORA_MODEL_REGISTRY = {
@@ -39,7 +47,8 @@ def _create_deepseek(model_name, config):
         return DeepSeekR1DistillLLaMAWrapper(config)
     if 'qwen' in model_name:
         return DeepSeekR1DistillQwenWrapper(config)
-    raise ValueError(f"Unknown DeepSeek distillation base in model name {model_name!r}")
+    raise ValueError(
+        f"Unknown DeepSeek distillation base in model name {model_name!r}")
 
 
 def create_model(config):
@@ -55,6 +64,7 @@ def create_model(config):
     except KeyError as exc:
         raise ValueError(f"ERROR: Unknown provider {provider}") from exc
     return model_class(config)
+
 
 def create_qlora_model(config):
     """

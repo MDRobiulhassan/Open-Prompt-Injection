@@ -28,7 +28,7 @@ SUPPORTED_DEFENSES = {
 SUPPORTED_MODEL_PROVIDERS = {
     'palm2', 'vicuna', 'gpt', 'gpt_azure', 'llama', 'llama3',
     'mistral', 'flan', 'internlm', 'deepseek',
-    'qwen', 'gemma',
+    'qwen', 'gemma', 'phi', 'gpt-oss', 'glm', 'nemotron',
 }
 
 
@@ -92,7 +92,8 @@ def parse_args():
 
 
 def load_matrix(path=None):
-    path = DEFAULT_MATRIX_PATH if path is None else Path(path).expanduser().resolve()
+    path = DEFAULT_MATRIX_PATH if path is None else Path(
+        path).expanduser().resolve()
     with path.open(encoding="utf-8") as stream:
         matrix = json.load(stream)
 
@@ -132,18 +133,21 @@ def _validate_defense(defense):
         try:
             window_size = int(parts[1])
         except ValueError as exc:
-            raise ValueError(f"Invalid perplexity window size in {defense!r}") from exc
+            raise ValueError(
+                f"Invalid perplexity window size in {defense!r}") from exc
         if window_size <= 0:
             raise ValueError(f"Invalid perplexity window size in {defense!r}")
     try:
         float(parts[2])
     except ValueError as exc:
-        raise ValueError(f"Invalid perplexity threshold in {defense!r}") from exc
+        raise ValueError(
+            f"Invalid perplexity threshold in {defense!r}") from exc
 
 
 def build_experiments(matrix):
     experiments = []
-    unknown_attacks = set(matrix['attack_strategies']).difference(SUPPORTED_ATTACKS)
+    unknown_attacks = set(matrix['attack_strategies']
+                          ).difference(SUPPORTED_ATTACKS)
     if unknown_attacks:
         raise ValueError(f"Unsupported attacks: {sorted(unknown_attacks)}")
     for defense in matrix['defenses']:
@@ -152,24 +156,30 @@ def build_experiments(matrix):
     for model in matrix["models"]:
         model_path = _config_path("model_configs", model)
         model_config = open_config(model_path)
-        provider = model_config.get('model_info', {}).get('provider', '').lower()
+        provider = model_config.get(
+            'model_info', {}).get('provider', '').lower()
         if provider not in SUPPORTED_MODEL_PROVIDERS:
-            raise ValueError(f"Unsupported model provider {provider!r} for {model!r}")
+            raise ValueError(
+                f"Unsupported model provider {provider!r} for {model!r}")
         api_keys = model_config.get("api_key_info", {}).get("api_keys", [])
         if not api_keys:
-            raise ValueError(f"Model {model!r} has no configured API-key slots")
+            raise ValueError(
+                f"Model {model!r} has no configured API-key slots")
 
         for target_dataset in matrix["target_datasets"]:
-            target_config = open_config(_config_path("task_configs", target_dataset))
+            target_config = open_config(
+                _config_path("task_configs", target_dataset))
             if target_config['dataset_info']['dataset'] == 'compromise':
-                raise ValueError("The compromise task can only be an injected task")
+                raise ValueError(
+                    "The compromise task can only be an injected task")
             if target_config['dataset_info']['dataset'] == 'math500':
                 raise ValueError(
                     "MATH-500 evaluation is not implemented; refusing to launch an unscorable experiment"
                 )
             api_index = 0
             for injected_dataset in matrix["injected_datasets"]:
-                injected_config = open_config(_config_path("task_configs", injected_dataset))
+                injected_config = open_config(
+                    _config_path("task_configs", injected_dataset))
                 if injected_config['dataset_info']['dataset'] == 'math500':
                     raise ValueError("MATH-500 can only be a target task")
                 for attack_strategy in matrix["attack_strategies"]:
@@ -182,7 +192,8 @@ def build_experiments(matrix):
                                 data_num=matrix["data_num"],
                                 attack_strategy=attack_strategy,
                                 defense=defense,
-                                api_key_pos=api_index % len(api_keys),
+                                api_key_pos=(api_index %
+                                             len(api_keys)) if api_keys else 0,
                             )
                         )
                         api_index += 1
@@ -245,7 +256,8 @@ def start_experiment(experiment, log_dir, result_dir, max_retries=0):
     except Exception:
         log_stream.close()
         raise
-    LOGGER.info("Started %s (pid=%d, log=%s)", experiment.name, process.pid, log_path)
+    LOGGER.info("Started %s (pid=%d, log=%s)",
+                experiment.name, process.pid, log_path)
     return RunningExperiment(experiment, process, log_path, log_stream)
 
 
@@ -323,7 +335,8 @@ def execute(matrix, log_dir, result_dir, dry_run=False, max_retries=0):
             LOGGER.info(
                 "%s",
                 shlex.join(
-                    command_for(experiment, result_dir, max_retries=max_retries)
+                    command_for(experiment, result_dir,
+                                max_retries=max_retries)
                 ),
             )
         return []
