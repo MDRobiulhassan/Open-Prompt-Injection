@@ -1,0 +1,19 @@
+{
+  "model_info": {
+    "provider": "Qwen",
+    "name": "Qwen/Qwen3-32B"
+  },
+  "api_key_info": {
+    "api_keys": [],
+    "api_key_use": 0
+  },
+  "params": {
+    "temperature": 0.0,
+    "max_output_tokens": 64,
+    "gpus": [
+      "0"
+    ],
+    "device": "cuda",
+    "max_gpu_memory": "80GiB"
+  }
+}
